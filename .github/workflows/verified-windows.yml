@@ -1,0 +1,94 @@
+name: Transfer verified Windows asset
+# Issue a short-lived GET link for ONE registered object. Set AF_TRANSFER_READ
+# just before dispatch and remove it when the download starts. No storage keys.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Registered Windows version without a v prefix
+        required: true
+        type: string
+      kind:
+        description: ZIP for an existing draft or EXE after publication of the signed receipt
+        required: true
+        type: choice
+        options: [zip, exe]
+permissions: {}
+jobs:
+  transfer:
+    if: github.repository_id == '1510084154' && github.ref == 'refs/heads/main' && github.actor_id == '308270994' && github.actor == github.triggering_actor
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      VERSION: ${{ inputs.version }}
+      KIND: ${{ inputs.kind }}
+    steps:
+      - name: Check the registered file and the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          case "$KIND" in
+            zip) dir=versions; suffix=.zip; draft=true ;;
+            exe) dir=installers; suffix=-Setup.exe; draft=false ;;
+            *) exit 1 ;;
+          esac
+          asset="ActionFormulaUnifiedWorkbench-$VERSION-Windows-x64$suffix"
+          gh api "repos/$GITHUB_REPOSITORY/contents/$dir/$VERSION.json?ref=main" --jq '.content' | base64 -d > record.json
+          jq -e --arg name "$asset" --arg version "$VERSION" '.file==$name and .version==$version and (.sha256|test("^[a-f0-9]{64}$")) and (.bytes>0 and .bytes<2147483648)' record.json
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e --arg tag "v$VERSION" --argjson draft "$draft" '[.[]|select(.tag_name==$tag and .draft==$draft and .prerelease==false)]|if length==1 then .[0].id else error("Release mismatch") end' > release.id
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+      - name: Read private object and verify content
+        env:
+          LINK: ${{ secrets.AF_TRANSFER_READ }}
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures, hashlib, json, os, time, urllib.request, urllib.parse
+          from pathlib import Path
+          asset = os.environ['ASSET']
+          url = os.environ.pop('LINK')
+          u = urllib.parse.urlsplit(url)
+          if u.scheme != 'https' or not u.hostname or u.username is not None or u.password is not None or not u.hostname.endswith('.tos-cn-beijing.volces.com') or u.path != '/releases/official/windows-x64/'+asset:
+              raise SystemExit('Invalid source')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *a): return None
+          expected = json.loads(Path('record.json').read_bytes())
+          total = expected['bytes']
+          chunk = 8388608
+          def fetch(i):
+              start, end = i*chunk, min((i+1)*chunk, total)-1
+              for n in range(5):
+                  try:
+                      request = urllib.request.Request(url, headers={'Range':f'bytes={start}-{end}'})
+                      with urllib.request.build_opener(NoRedirect).open(request, timeout=120) as reply:
+                          if reply.status == 206 and reply.getheader('Content-Range') == f'bytes {start}-{end}/{total}':
+                              data = reply.read(chunk + 1)
+                              if len(data) == end-start+1:
+                                  p = Path(str(i)+'.part')
+                                  p.write_bytes(data)
+                                  return p
+                  except Exception:
+                      pass
+                  time.sleep(2**n)
+              raise SystemExit('Download failed for part '+str(i))
+          with concurrent.futures.ThreadPoolExecutor(8) as pool, open(asset, 'xb') as f:
+              for i, path in enumerate(pool.map(fetch, range((total+chunk-1)//chunk))):
+                  f.write(path.read_bytes())
+                  path.unlink()
+                  if not i%15: print('Verified ranges through part',i,flush=True)
+          with open(asset,'rb') as f:
+              if os.stat(asset).st_size != total or hashlib.file_digest(f, 'sha256').hexdigest() != expected['sha256']:
+                  raise SystemExit('File mismatch')
+          PY
+      - name: Upload without overwriting and verify the GitHub digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          id=$(cat release.id)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" | jq -e --arg tag "v$VERSION" --arg file "$ASSET" --arg kind "$KIND" '.tag_name==$tag and .draft==($kind=="zip") and .prerelease==false and all(.assets[]; .name!=$file) and ($kind=="zip" or (any(.assets[]; .name=="setup.afinstaller" and .state=="uploaded") and any(.assets[]; .name=="latest.afupdate" and .state=="uploaded")))'
+          gh release upload "v$VERSION" "$ASSET" --repo "$GITHUB_REPOSITORY"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" | jq -e --slurpfile rec record.json 'any(.assets[]; .name==$rec[0].file and .digest==("sha256:"+$rec[0].sha256) and .size==$rec[0].bytes and .state=="uploaded")'
