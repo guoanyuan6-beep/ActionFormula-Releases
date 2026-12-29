@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 35
     env:
       VERSION: '2.1.257'
-      KIND: zip
+      KIND: exe
     steps:
       - name: Check the registered file and the existing release
         env:
