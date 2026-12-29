@@ -1,0 +1,12 @@
+{
+  "version": "2.1.257",
+  "commit": "1abe5ac1d0d67c2c4082debf6c43413b0801680a",
+  "zipSha256": "cba50ceb9942548d035a36e464be6c6f0de93463bdf12d2b70c960b7b76d2ee8",
+  "installerCommit": "1abe5ac1d0d67c2c4082debf6c43413b0801680a",
+  "file": "ActionFormulaUnifiedWorkbench-2.1.257-Windows-x64-Setup.exe",
+  "bytes": 855334740,
+  "sha256": "271f2fba4624f679933e611aebcc21f7444afe637f500013d9bb873ea9bfd231",
+  "revision": 1,
+  "windowsSigned": false,
+  "installerSourceVersion": "2.1.257"
+}
